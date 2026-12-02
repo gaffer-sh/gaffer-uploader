@@ -1,5 +1,6 @@
 import * as core from '@actions/core'
 import {
+  exportShardInput,
   hasGitHubActionsOidc,
   parseTestRunTagsFromInputs,
   parseActionInputs
@@ -12,6 +13,7 @@ import {
   COMMIT_SHA_VAR,
   DEBUG_VAR,
   GAFFER_API_KEY_VAR,
+  GAFFER_SHARD_ENV,
   GAFFER_UPLOAD_BASE_URL,
   GAFFER_UPLOAD_TOKEN_VAR,
   MAX_FILE_SIZE_VAR,
@@ -345,6 +347,36 @@ describe('action-utils', () => {
     it('is true when both OIDC env vars are set', () => {
       setOidcEnv()
       expect(hasGitHubActionsOidc()).toBe(true)
+    })
+  })
+
+  describe('exportShardInput', () => {
+    beforeEach(() => {
+      delete process.env[GAFFER_SHARD_ENV]
+    })
+
+    // prettier-ignore
+    afterAll(() => { // codespell:ignore afterall
+      delete process.env[GAFFER_SHARD_ENV]
+    })
+
+    it('sets GAFFER_SHARD from the trimmed shard input', () => {
+      mockedCore.getInput.mockReturnValue(' 2/4 ')
+      exportShardInput()
+      expect(process.env[GAFFER_SHARD_ENV]).toBe('2/4')
+    })
+
+    it('leaves GAFFER_SHARD unset when the input is empty', () => {
+      mockedCore.getInput.mockReturnValue('')
+      exportShardInput()
+      expect(process.env[GAFFER_SHARD_ENV]).toBeUndefined()
+    })
+
+    it('drops a shard over 32 characters with a warning', () => {
+      mockedCore.getInput.mockReturnValue('x'.repeat(33))
+      exportShardInput()
+      expect(process.env[GAFFER_SHARD_ENV]).toBeUndefined()
+      expect(mockedCore.warning).toHaveBeenCalled()
     })
   })
 })

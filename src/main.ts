@@ -11,6 +11,7 @@ import * as core from '@actions/core'
 import { spawn } from 'child_process'
 
 import {
+  exportShardInput,
   parseActionInputs,
   parseTestRunTagsFromInputs
 } from './utils/action-utils'
@@ -49,6 +50,7 @@ export async function run(): Promise<void> {
   try {
     const inputs = parseActionInputs()
     const tags = parseTestRunTagsFromInputs()
+    exportShardInput()
     const cliVersion = core.getInput('cli_version') || undefined
 
     const { binaryPath, version } = await installCli(cliVersion)

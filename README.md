@@ -83,6 +83,7 @@ fallback when no token is configured.
 | `branch`              | No       | Branch recorded as a tag on the upload session.                                                                                                                                                                             |
 | `test_framework`      | No       | Test framework label, e.g. `playwright`, `jest`, `pytest`.                                                                                                                                                                  |
 | `test_suite`          | No       | Test suite label, e.g. `unit`, `integration`, `e2e`.                                                                                                                                                                        |
+| `shard`               | No       | Shard label for this upload, e.g. `2/4` from a test matrix (1 to 32 characters). See [CI run details](#ci-run-details).                                                                                                     |
 | `api_endpoint`        | No       | Override the dashboard URL. Use `https://preview.gaffer.sh` for preview deploys. Both bare URLs and the legacy `/api/upload` form are accepted.                                                                             |
 | `upload_timeout`      | No       | Per-request HTTP timeout in seconds (default: `30`). Bump to `300` or higher for multi-gigabyte uploads — each multipart `PUT` runs against this timeout.                                                                   |
 | `max_file_size_mb`    | No       | Per-file size limit in MB (default: `100`, platform max: `5000`). Files above this are rejected up front. Multipart elevation above 90 MB is automatic — there is no separate flag for it.                                  |
@@ -98,6 +99,36 @@ show the author. Email addresses are never sent. If the commit isn't in the
 checkout, the upload still succeeds without these details: passing
 `github.event.pull_request.head.sha` with the default shallow `actions/checkout`
 needs `fetch-depth: 0` or a `ref` set to that sha.
+
+### CI run details
+
+The `gaffer` CLI runs inside this Action's step, so it sees the runner's own
+environment: the workflow run id (`GITHUB_RUN_ID`), the attempt number
+(`GITHUB_RUN_ATTEMPT`) and, on pull request events, the pull request number from
+the event payload. There is no input for these.
+
+GitHub has no shard value, so pass one yourself when you split tests across a
+matrix. The Action hands it to the CLI as the `GAFFER_SHARD` environment
+variable. A value longer than 32 characters is dropped with a warning and the
+upload goes ahead without it.
+
+```yaml
+strategy:
+  matrix:
+    shard: [1, 2, 3, 4]
+steps:
+  - run: npx playwright test --shard=${{ matrix.shard }}/4
+  - uses: gaffer-sh/gaffer-uploader@v2
+    if: always()
+    with:
+      gaffer_upload_token: ${{ secrets.GAFFER_UPLOAD_TOKEN }}
+      report_path: ./test-results
+      shard: ${{ matrix.shard }}/4
+```
+
+> **Compatibility:** recording these details needs a `gaffer` CLI release that
+> reads them. With an older CLI the upload still succeeds; the details are just
+> not recorded.
 
 ## Outputs
 

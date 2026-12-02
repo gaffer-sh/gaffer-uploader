@@ -44,6 +44,11 @@ inputs:
     description:
       'Optional name of the test suite to associate with the test run report.'
     required: false
+  shard:
+    description:
+      'Optional shard label for this upload, e.g. "2/4" from a matrix (1 to 32
+      characters). Passed to the gaffer CLI as GAFFER_SHARD.'
+    required: false
   upload_timeout:
     description:
       'Per-request HTTP timeout in seconds (default: 30). With multipart uploads

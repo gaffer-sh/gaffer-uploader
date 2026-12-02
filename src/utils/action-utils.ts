@@ -10,10 +10,13 @@ import {
   DEFAULT_MAX_FILE_SIZE_MB,
   DEFAULT_TIMEOUT_SECONDS,
   GAFFER_API_KEY_VAR,
+  GAFFER_SHARD_ENV,
   GAFFER_UPLOAD_BASE_URL,
   GAFFER_UPLOAD_TOKEN_VAR,
   MAX_FILE_SIZE_VAR,
+  MAX_SHARD_LENGTH,
   REPORT_PATH_VAR,
+  SHARD_VAR,
   TEST_FRAMEWORK_VAR,
   TEST_SUITE_VAR,
   UPLOAD_TIMEOUT_VAR
@@ -69,6 +72,26 @@ export function parseTestRunTagsFromInputs(): TestRunTags {
   }
 
   return tags
+}
+
+/**
+ * Hands the `shard` input to the `gaffer` CLI through the GAFFER_SHARD env
+ * var, which the spawned CLI inherits. The run id, attempt and pull request
+ * number need nothing here: the CLI inherits GITHUB_RUN_ID,
+ * GITHUB_RUN_ATTEMPT and GITHUB_EVENT_PATH from the runner. A shard the
+ * server would reject is dropped with a warning rather than failing the
+ * whole upload.
+ */
+export function exportShardInput(): void {
+  const shard = core.getInput(SHARD_VAR).trim()
+  if (!shard) return
+  if (shard.length > MAX_SHARD_LENGTH) {
+    core.warning(
+      `shard input is longer than ${MAX_SHARD_LENGTH} characters, so it is not sent.`
+    )
+    return
+  }
+  process.env[GAFFER_SHARD_ENV] = shard
 }
 
 export function parseActionInputs(): {

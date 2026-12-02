@@ -29,3 +29,9 @@ export const COMMIT_SHA_VAR = 'commit_sha'
 export const BRANCH_VAR = 'branch'
 export const TEST_FRAMEWORK_VAR = 'test_framework'
 export const TEST_SUITE_VAR = 'test_suite'
+
+// Shard is handed to the CLI as an env var, not a flag: a CLI that predates
+// it ignores an unknown env var, but would reject an unknown flag.
+export const SHARD_VAR = 'shard'
+export const GAFFER_SHARD_ENV = 'GAFFER_SHARD'
+export const MAX_SHARD_LENGTH = 32
