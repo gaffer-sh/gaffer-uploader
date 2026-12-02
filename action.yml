@@ -1,8 +1,8 @@
 name: 'gaffer-uploader'
 description:
   'Upload test runs and reports to Gaffer. Wraps the open-source gaffer CLI
-  (https://github.com/gaffer-sh/gaffer); files >90 MB upload via R2 multipart
-  automatically.'
+  (https://github.com/gaffer-sh/gaffer); files over 40 MiB upload via R2
+  multipart automatically.'
 author: 'gaffer.sh'
 
 branding:
@@ -59,7 +59,7 @@ inputs:
   max_file_size_mb:
     description:
       'Per-file size limit in MB (default: 100, platform max: 5000). Files above
-      this are rejected up front. Multipart elevation above 90 MB is automatic;
+      this are rejected up front. Multipart elevation above 40 MiB is automatic;
       no separate flag is needed.'
     required: false
     default: '100'
