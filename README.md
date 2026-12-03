@@ -9,9 +9,9 @@ file all live at [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer); the
 upload command itself is in
 [`packages/cli/src/commands/upload.rs`](https://github.com/gaffer-sh/gaffer/blob/main/packages/cli/src/commands/upload.rs).
 
-Files larger than 90 MB automatically route through Gaffer's R2 multipart upload
-endpoints, so individual reports up to 5 GB upload end-to-end without any extra
-configuration. Plan storage caps are the only practical ceiling.
+Files larger than 40 MiB automatically route through Gaffer's R2 multipart
+upload endpoints, so individual reports up to 5 GB upload end-to-end without any
+extra configuration. Plan storage caps are the only practical ceiling.
 
 ## Usage
 
@@ -34,9 +34,9 @@ configuration. Plan storage caps are the only practical ceiling.
 > exchange (`packages/cli/src/oidc.rs` in
 > [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer)). This Action
 > defaults to CLI
-> [`0.9.0`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.9.0), which
-> has it (it first shipped in `0.7.0`), so this works out of the box. Pass a
-> `cli_version` input only if you need a different release.
+> [`0.12.0`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.12.0),
+> which has it (it first shipped in `0.7.0`), so this works out of the box. Pass
+> a `cli_version` input only if you need a different release.
 
 Skip the `GAFFER_UPLOAD_TOKEN` secret entirely by granting the job
 `id-token: write`. The `gaffer` CLI inside this Action exchanges the runner's
@@ -83,9 +83,10 @@ fallback when no token is configured.
 | `branch`              | No       | Branch recorded as a tag on the upload session.                                                                                                                                                                             |
 | `test_framework`      | No       | Test framework label, e.g. `playwright`, `jest`, `pytest`.                                                                                                                                                                  |
 | `test_suite`          | No       | Test suite label, e.g. `unit`, `integration`, `e2e`.                                                                                                                                                                        |
+| `shard`               | No       | Shard label for this upload, e.g. `2/4` from a test matrix (1 to 32 characters). See [CI run details](#ci-run-details).                                                                                                     |
 | `api_endpoint`        | No       | Override the dashboard URL. Use `https://preview.gaffer.sh` for preview deploys. Both bare URLs and the legacy `/api/upload` form are accepted.                                                                             |
 | `upload_timeout`      | No       | Per-request HTTP timeout in seconds (default: `30`). Bump to `300` or higher for multi-gigabyte uploads — each multipart `PUT` runs against this timeout.                                                                   |
-| `max_file_size_mb`    | No       | Per-file size limit in MB (default: `100`, platform max: `5000`). Files above this are rejected up front. Multipart elevation above 90 MB is automatic — there is no separate flag for it.                                  |
+| `max_file_size_mb`    | No       | Per-file size limit in MB (default: `100`, platform max: `5000`). Files above this are rejected up front. Multipart elevation above 40 MiB is automatic — there is no separate flag for it.                                 |
 | `cli_version`         | No       | Pin the `gaffer` CLI version installed by this Action. Defaults to the version this Action was released with. Set this only if you need a newer CLI feature without waiting for a new `gaffer-uploader` release.            |
 | `debug`               | No       | Print per-part throughput and the CLI's structured response (default: `false`).                                                                                                                                             |
 | `gaffer_api_key`      | No       | **Deprecated.** Use `gaffer_upload_token`. Still accepted for v1 compatibility, with a warning at runtime.                                                                                                                  |
@@ -99,6 +100,37 @@ checkout, the upload still succeeds without these details: passing
 `github.event.pull_request.head.sha` with the default shallow `actions/checkout`
 needs `fetch-depth: 0` or a `ref` set to that sha.
 
+### CI run details
+
+The `gaffer` CLI runs inside this Action's step, so it sees the runner's own
+environment: the workflow run id (`GITHUB_RUN_ID`), the attempt number
+(`GITHUB_RUN_ATTEMPT`) and, on pull request events, the pull request number from
+the event payload. There is no input for these.
+
+GitHub has no shard value, so pass one yourself when you split tests across a
+matrix. The Action hands it to the CLI as the `GAFFER_SHARD` environment
+variable. A value longer than 32 characters is dropped with a warning and the
+upload goes ahead without it.
+
+```yaml
+strategy:
+  matrix:
+    shard: [1, 2, 3, 4]
+steps:
+  - run: npx playwright test --shard=${{ matrix.shard }}/4
+  - uses: gaffer-sh/gaffer-uploader@v2
+    if: always()
+    with:
+      gaffer_upload_token: ${{ secrets.GAFFER_UPLOAD_TOKEN }}
+      report_path: ./test-results
+      shard: ${{ matrix.shard }}/4
+```
+
+> **Compatibility:** these details are sent with `gaffer` CLI
+> [`0.12.0`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.12.0) or
+> newer, which this Action installs by default. An older pinned `cli_version`
+> ignores them and the upload still succeeds without them.
+
 ## Outputs
 
 | Output        | Description                                                                     |
@@ -109,9 +141,9 @@ needs `fetch-depth: 0` or a `ref` set to that sha.
 
 ## Large file support
 
-Above 90 MB, the CLI transparently routes each file through Gaffer's
+Above 40 MiB, the CLI transparently routes each file through Gaffer's
 [R2 multipart upload endpoints](https://gaffer.sh/docs/upload-api/) instead of
-the single-POST `/api/upload` path. Parts are PUT 8-way concurrent with
+the multipart POST to `/api/upload`. Parts are PUT 8-way concurrent with
 exponential-backoff retries on transient 5xx and network errors. Per-file
 ceiling: 5 GB. Total upload size is gated only by your plan's storage cap.
 

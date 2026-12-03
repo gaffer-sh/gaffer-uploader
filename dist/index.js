@@ -28202,7 +28202,7 @@ module.exports = {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.TEST_SUITE_VAR = exports.TEST_FRAMEWORK_VAR = exports.BRANCH_VAR = exports.COMMIT_SHA_VAR = exports.DEFAULT_MAX_FILE_SIZE_MB = exports.DEFAULT_TIMEOUT_SECONDS = exports.ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR = exports.ACTIONS_ID_TOKEN_REQUEST_URL_VAR = exports.DEBUG_VAR = exports.MAX_FILE_SIZE_VAR = exports.UPLOAD_TIMEOUT_VAR = exports.API_ENDPOINT_VAR = exports.REPORT_PATH_VAR = exports.GAFFER_API_KEY_VAR = exports.GAFFER_UPLOAD_TOKEN_VAR = exports.MAX_UPLOAD_RETRIES = exports.AXIOS_TIMEOUT_MS = exports.GAFFER_UPLOAD_BASE_URL = void 0;
+exports.MAX_SHARD_LENGTH = exports.GAFFER_SHARD_ENV = exports.SHARD_VAR = exports.TEST_SUITE_VAR = exports.TEST_FRAMEWORK_VAR = exports.BRANCH_VAR = exports.COMMIT_SHA_VAR = exports.DEFAULT_MAX_FILE_SIZE_MB = exports.DEFAULT_TIMEOUT_SECONDS = exports.ACTIONS_ID_TOKEN_REQUEST_TOKEN_VAR = exports.ACTIONS_ID_TOKEN_REQUEST_URL_VAR = exports.DEBUG_VAR = exports.MAX_FILE_SIZE_VAR = exports.UPLOAD_TIMEOUT_VAR = exports.API_ENDPOINT_VAR = exports.REPORT_PATH_VAR = exports.GAFFER_API_KEY_VAR = exports.GAFFER_UPLOAD_TOKEN_VAR = exports.MAX_UPLOAD_RETRIES = exports.AXIOS_TIMEOUT_MS = exports.GAFFER_UPLOAD_BASE_URL = void 0;
 // Gaffer Constants
 exports.GAFFER_UPLOAD_BASE_URL = 'https://app.gaffer.sh/api/upload';
 exports.AXIOS_TIMEOUT_MS = 30000;
@@ -28230,6 +28230,11 @@ exports.COMMIT_SHA_VAR = 'commit_sha';
 exports.BRANCH_VAR = 'branch';
 exports.TEST_FRAMEWORK_VAR = 'test_framework';
 exports.TEST_SUITE_VAR = 'test_suite';
+// Shard is handed to the CLI as an env var, not a flag: a CLI that predates
+// it ignores an unknown env var, but would reject an unknown flag.
+exports.SHARD_VAR = 'shard';
+exports.GAFFER_SHARD_ENV = 'GAFFER_SHARD';
+exports.MAX_SHARD_LENGTH = 32;
 
 
 /***/ }),
@@ -28296,6 +28301,7 @@ async function run() {
     try {
         const inputs = (0, action_utils_1.parseActionInputs)();
         const tags = (0, action_utils_1.parseTestRunTagsFromInputs)();
+        (0, action_utils_1.exportShardInput)();
         const cliVersion = core.getInput('cli_version') || undefined;
         const { binaryPath, version } = await (0, cli_install_1.installCli)(cliVersion);
         if (inputs.debug) {
@@ -28509,6 +28515,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.hasGitHubActionsOidc = hasGitHubActionsOidc;
 exports.parseTestRunTagsFromInputs = parseTestRunTagsFromInputs;
+exports.exportShardInput = exportShardInput;
 exports.parseActionInputs = parseActionInputs;
 const core = __importStar(__nccwpck_require__(6966));
 const constants_1 = __nccwpck_require__(5851);
@@ -28552,6 +28559,24 @@ function parseTestRunTagsFromInputs() {
         tags.testSuite = testSuite;
     }
     return tags;
+}
+/**
+ * Hands the `shard` input to the `gaffer` CLI through the GAFFER_SHARD env
+ * var, which the spawned CLI inherits. The run id, attempt and pull request
+ * number need nothing here: the CLI inherits GITHUB_RUN_ID,
+ * GITHUB_RUN_ATTEMPT and GITHUB_EVENT_PATH from the runner. A shard the
+ * server would reject is dropped with a warning rather than failing the
+ * whole upload.
+ */
+function exportShardInput() {
+    const shard = core.getInput(constants_1.SHARD_VAR).trim();
+    if (!shard)
+        return;
+    if (shard.length > constants_1.MAX_SHARD_LENGTH) {
+        core.warning(`shard input is longer than ${constants_1.MAX_SHARD_LENGTH} characters, so it is not sent.`);
+        return;
+    }
+    process.env[constants_1.GAFFER_SHARD_ENV] = shard;
 }
 function parseActionInputs() {
     const uploadToken = core.getInput(constants_1.GAFFER_UPLOAD_TOKEN_VAR);
@@ -28673,11 +28698,12 @@ const path = __importStar(__nccwpck_require__(6928));
 const CLI_REPO = 'gaffer-sh/gaffer';
 /**
  * Default CLI version installed when `cli_version` input is empty.
- * `cli-v0.9.0` is the first CLI release that reads commit details from the
- * checkout. Bump alongside any v2.x.x release that depends on a newer
- * CLI feature; pinning by default keeps the Action deterministic.
+ * `cli-v0.12.0` is the first CLI release that sends the pull request, run id,
+ * attempt and shard (GAFFER_SHARD). Bump alongside any v2.x.x release that
+ * depends on a newer CLI feature; pinning by default keeps the Action
+ * deterministic.
  */
-const DEFAULT_CLI_VERSION = '0.9.0';
+const DEFAULT_CLI_VERSION = '0.12.0';
 /** Conservative semver subset, matches `1.2.3` and `1.2.3-alpha.1`. */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/;
 async function installCli(requestedVersion) {
