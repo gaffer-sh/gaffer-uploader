@@ -31,11 +31,12 @@ const CLI_REPO = 'gaffer-sh/gaffer'
 /**
  * Default CLI version installed when `cli_version` input is empty.
  * `cli-v0.12.0` is the first CLI release that sends the pull request, run id,
- * attempt and shard (GAFFER_SHARD). Bump alongside any v2.x.x release that
- * depends on a newer CLI feature; pinning by default keeps the Action
- * deterministic.
+ * attempt and shard (GAFFER_SHARD); `cli-v0.13.0` adds the `gaffer-setup` header
+ * that marks uploads from a workflow `gaffer init` wrote. Bump alongside any
+ * v2.x.x release that depends on a newer CLI feature; pinning by default keeps
+ * the Action deterministic.
  */
-const DEFAULT_CLI_VERSION = '0.12.0'
+const DEFAULT_CLI_VERSION = '0.13.0'
 
 /** Conservative semver subset, matches `1.2.3` and `1.2.3-alpha.1`. */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
