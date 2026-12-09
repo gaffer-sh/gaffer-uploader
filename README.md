@@ -34,7 +34,7 @@ extra configuration. Plan storage caps are the only practical ceiling.
 > exchange (`packages/cli/src/oidc.rs` in
 > [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer)). This Action
 > defaults to CLI
-> [`0.12.0`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.12.0),
+> [`0.13.0`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.0),
 > which has it (it first shipped in `0.7.0`), so this works out of the box. Pass
 > a `cli_version` input only if you need a different release.
 
