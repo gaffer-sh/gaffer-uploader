@@ -30,6 +30,7 @@ interface CliEnvelope {
   status: 'success' | 'error' | string
   uploadSessionId?: string
   projectId?: string
+  filesUploaded?: number
   message?: string
   problem?: string
   cause?: string
@@ -107,6 +108,10 @@ function handleSuccessExit(
       'This usually means a CLI version mismatch. Pin `cli_version` to a known-good release.'
     core.setFailed(tail ? `${advice} Recent output:\n${tail}` : advice)
     return
+  }
+  if (typeof envelope.filesUploaded === 'number') {
+    const n = envelope.filesUploaded
+    core.info(`Uploaded ${n} ${n === 1 ? 'file' : 'files'} to Gaffer`)
   }
   if (envelope.uploadSessionId) {
     core.setOutput('test_run_id', envelope.uploadSessionId)
