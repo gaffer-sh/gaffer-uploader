@@ -36,7 +36,7 @@ const CLI_REPO = 'gaffer-sh/gaffer'
  * v2.x.x release that depends on a newer CLI feature; pinning by default keeps
  * the Action deterministic.
  */
-const DEFAULT_CLI_VERSION = '0.13.0'
+const DEFAULT_CLI_VERSION = '0.13.7'
 
 /** Conservative semver subset, matches `1.2.3` and `1.2.3-alpha.1`. */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/

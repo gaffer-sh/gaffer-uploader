@@ -112,6 +112,34 @@ describe('run() — happy path', () => {
     expect(mockedCore.setFailed).not.toHaveBeenCalled()
   })
 
+  it('logs how many files were uploaded without debug', async () => {
+    mockedActionUtils.parseActionInputs.mockReturnValue(baseInputs)
+    mockedActionUtils.parseTestRunTagsFromInputs.mockReturnValue({})
+    mockedSpawn.mockReturnValue(
+      fakeChild({
+        stdout: `${JSON.stringify({ status: 'success', filesUploaded: 3 })}\n`
+      }) as unknown as childProcess.ChildProcess
+    )
+
+    await run()
+
+    expect(mockedCore.info).toHaveBeenCalledWith('Uploaded 3 files to Gaffer')
+  })
+
+  it('says "1 file" for a single upload', async () => {
+    mockedActionUtils.parseActionInputs.mockReturnValue(baseInputs)
+    mockedActionUtils.parseTestRunTagsFromInputs.mockReturnValue({})
+    mockedSpawn.mockReturnValue(
+      fakeChild({
+        stdout: `${JSON.stringify({ status: 'success', filesUploaded: 1 })}\n`
+      }) as unknown as childProcess.ChildProcess
+    )
+
+    await run()
+
+    expect(mockedCore.info).toHaveBeenCalledWith('Uploaded 1 file to Gaffer')
+  })
+
   it('honors a custom api_endpoint without a /api/upload suffix', async () => {
     mockedActionUtils.parseActionInputs.mockReturnValue({
       ...baseInputs,
