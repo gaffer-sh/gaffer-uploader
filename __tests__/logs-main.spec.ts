@@ -283,4 +283,32 @@ describe('run', () => {
     expect(readFileSync(tokenFile, 'utf8')).toBe('jt_secret')
     expect(statSync(tokenFile).mode & 0o777).toBe(0o600)
   })
+
+  it('exports no job key when the reader fails to start', async () => {
+    fakeWorker()
+    const temp = join(root, 'temp')
+    mkdirSync(temp)
+    process.env.INPUT_GAFFER_UPLOAD_TOKEN = 'gfr_x'
+    jest.spyOn(core, 'setSecret').mockImplementation()
+    const exported = jest.spyOn(core, 'exportVariable').mockImplementation()
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'log_1',
+          ci_job_key: JOB,
+          job_token: 'jt',
+          records_url: 'https://x/records'
+        }),
+        { status: 200 }
+      )
+    )
+    jest.mocked(spawn).mockImplementation(() => {
+      throw new Error('spawn EAGAIN')
+    })
+    // run() turns this rejection into `Gaffer log streaming is off: spawn EAGAIN`.
+    await expect(
+      start({ ...HOSTED, RUNNER_TEMP: temp }, 'linux', proc)
+    ).rejects.toThrow('spawn EAGAIN')
+    expect(exported).not.toHaveBeenCalled()
+  })
 })

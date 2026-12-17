@@ -214,9 +214,9 @@ export async function start(
   )
   if (typeof reply === 'string') return off(reply)
   core.setSecret(reply.job_token)
-  core.exportVariable('GAFFER_CI_JOB_KEY', reply.ci_job_key)
 
   spawnReader(env, job, reply)
+  core.exportVariable('GAFFER_CI_JOB_KEY', reply.ci_job_key)
   return `Gaffer log streaming is on: job log ${reply.id}`
 }
 
