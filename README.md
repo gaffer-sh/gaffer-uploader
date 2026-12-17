@@ -34,7 +34,7 @@ extra configuration. Plan storage caps are the only practical ceiling.
 > exchange (`packages/cli/src/oidc.rs` in
 > [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer)). This Action
 > defaults to CLI
-> [`0.13.7`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.7),
+> [`0.13.10`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.10),
 > which has it (it first shipped in `0.7.0`), so this works out of the box. Pass
 > a `cli_version` input only if you need a different release.
 
@@ -169,7 +169,8 @@ sends them every 2 seconds, then returns. It prints one notice, for example
 | `api_url`             | No       | Gaffer URL. Default: `https://app.gaffer.sh`.                                                                        |
 
 The step exports `GAFFER_CI_JOB_KEY` to the rest of the job. It identifies this
-job's log in Gaffer.
+job's log in Gaffer. An upload step later in the same job links its test run to
+this job log, from `gaffer` CLI 0.13.10 (this Action's default from v2.6.0).
 
 It never fails your job. It prints one `Gaffer log streaming is off: <reason>`
 notice and does nothing when:
