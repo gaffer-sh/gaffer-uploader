@@ -2,9 +2,13 @@
 # against staging, and checks that an unreachable Gaffer leaves the job green.
 #
 # What it proves: the stream opens over OIDC, GAFFER_CI_JOB_KEY is exported,
-# and the detached reader gets 200 replies while the job runs. What it does
-# not prove: that the bytes after the last step (the final flush) arrived, as
-# there is no public read API yet; check the job log in staging by hand.
+# and the detached reader gets 200 replies while the job runs.
+#
+# What it cannot prove: that the final batch arrived. The reader sends it after
+# the job's last line ("Cleaning up orphan processes"), when no step of this
+# job is left to check. Completion is checked on the server instead: the job
+# log named in the step's notice (`job log cjl_...`) must reach `complete`, not
+# stay Running and turn Abandoned.
 name: E2E - CI job logs
 
 on:
