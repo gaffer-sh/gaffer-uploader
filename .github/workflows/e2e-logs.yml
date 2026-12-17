@@ -1,0 +1,76 @@
+# Exercises the `logs` sub-action (./logs, dist/ as it exists on the branch)
+# against staging, and checks that an unreachable Gaffer leaves the job green.
+#
+# What it proves: the stream opens over OIDC, GAFFER_CI_JOB_KEY is exported,
+# and the detached reader gets 200 replies while the job runs. What it does
+# not prove: that the bytes after the last step (the final flush) arrived, as
+# there is no public read API yet; check the job log in staging by hand.
+name: E2E - CI job logs
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stream:
+    name: Stream this job's log to staging
+    # A fork PR gets no OIDC token for staging; skip rather than show a red check.
+    if:
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the logs action authenticates with the OIDC token
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Stream the job log to Gaffer (staging)
+        uses: ./logs
+        with:
+          api_url: https://preview.gaffer.sh
+
+      - name: Print marker lines
+        run: |
+          echo "gaffer-e2e-marker: plain ascii"
+          echo "gaffer-e2e-marker: multi-byte ü 日本 🚀"
+          printf 'gaffer-e2e-marker: long line %s\n' "$(head -c 70000 /dev/zero | tr '\0' 'x')"
+          for i in $(seq 1 200); do echo "gaffer-e2e-marker: line $i"; done
+
+      - name: Print more marker lines after a pause
+        run: |
+          sleep 5
+          echo "gaffer-e2e-marker: after the pause"
+
+      - name: Check the stream opened and the reader is acknowledged
+        run: |
+          test -n "$GAFFER_CI_JOB_KEY" || { echo "GAFFER_CI_JOB_KEY is not set"; exit 1; }
+          echo "GAFFER_CI_JOB_KEY=$GAFFER_CI_JOB_KEY"
+          cat "$RUNNER_TEMP/gaffer-ci-log-reader.log"
+          grep -q '^\S* 200 ' "$RUNNER_TEMP/gaffer-ci-log-reader.log"
+
+  unreachable:
+    name: Unreachable Gaffer leaves the job green
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the logs action authenticates with the OIDC token
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Stream the job log to an unreachable Gaffer
+        uses: ./logs
+        with:
+          api_url: http://127.0.0.1:9
+
+      - name: Check nothing was exported
+        run: test -z "$GAFFER_CI_JOB_KEY"
