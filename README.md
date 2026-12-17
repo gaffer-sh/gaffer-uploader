@@ -142,8 +142,9 @@ steps:
 ## Stream the job's log (`logs`)
 
 The `logs` sub-action sends the job's own runner log to Gaffer while the job
-runs, through to the last line of "Complete job". Put it first in the job, or
-right after `actions/checkout` when you call it as a local action:
+runs, and keeps sending until the runner stops the job's processes at the end.
+Put it first in the job, or right after `actions/checkout` when you call it as a
+local action:
 
 ```yaml
 jobs:
@@ -160,7 +161,7 @@ jobs:
 
 It starts a small background reader that follows the runner's log files and
 sends them every 2 seconds, then returns. It prints one notice, for example
-`Gaffer log streaming is on: job log <id>, <n> bytes acknowledged so far`.
+`Gaffer log streaming is on: job log <id>`.
 
 | Input                 | Required | Description                                                                                                          |
 | --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |

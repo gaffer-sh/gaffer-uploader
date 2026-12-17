@@ -27,7 +27,11 @@ function decode(body: Buffer): {
 describe('readRecords', () => {
   it('splits a page into records of at most 512 KiB', () => {
     const page = Buffer.alloc(RECORD_MAX_BYTES * 2 + 10, 'a')
-    const records = readRecords(source({ 1: page }), { page: 1, offset: 0 })
+    const { records, done } = readRecords(source({ 1: page }), {
+      page: 1,
+      offset: 0
+    })
+    expect(done).toBe(true)
     expect(records.map(r => [r.page, r.offset, r.bytes.length])).toEqual([
       [1, 0, RECORD_MAX_BYTES],
       [1, RECORD_MAX_BYTES, RECORD_MAX_BYTES],
@@ -37,7 +41,7 @@ describe('readRecords', () => {
 
   it('moves to the next page at offset 0 once the page is drained and the next exists', () => {
     const pages = { 1: Buffer.from('one\n'), 2: Buffer.from('two\n') }
-    const records = readRecords(source(pages), { page: 1, offset: 2 })
+    const { records } = readRecords(source(pages), { page: 1, offset: 2 })
     expect(records.map(r => [r.page, r.offset, r.bytes.toString()])).toEqual([
       [1, 2, 'e\n'],
       [2, 0, 'two\n']
@@ -47,13 +51,18 @@ describe('readRecords', () => {
   it('waits on a drained page while the next one does not exist', () => {
     expect(
       readRecords(source({ 1: Buffer.from('x') }), { page: 1, offset: 1 })
-    ).toEqual([])
+    ).toEqual({ records: [], done: true })
   })
 
-  it('stops at the raw batch cap', () => {
+  it('stops at the raw batch cap and says more may be waiting', () => {
     const page = Buffer.alloc(100, 'a')
-    const records = readRecords(source({ 1: page }), { page: 1, offset: 0 }, 30)
+    const { records, done } = readRecords(
+      source({ 1: page }),
+      { page: 1, offset: 0 },
+      30
+    )
     expect(records.map(r => r.bytes.length)).toEqual([30])
+    expect(done).toBe(false)
   })
 })
 

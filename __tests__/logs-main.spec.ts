@@ -1,5 +1,14 @@
 import * as core from '@actions/core'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { ChildProcess, spawn } from 'child_process'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -11,6 +20,12 @@ import {
   run,
   start
 } from '../src/logs/main'
+import { READER_ENV } from '../src/logs/reader'
+
+jest.mock('child_process', () => ({
+  ...jest.requireActual('child_process'),
+  spawn: jest.fn()
+}))
 
 const JOB = '19552f07-eae4-5736-999b-1eb674c83d89'
 const HOSTED = { RUNNER_ENVIRONMENT: 'github-hosted' }
@@ -213,5 +228,59 @@ describe('run', () => {
       'Gaffer log streaming is off: could not reach http://127.0.0.1:9'
     )
     expect(exported).not.toHaveBeenCalled()
+  })
+
+  it('starts the reader without secrets in its env and prints the notice at once', async () => {
+    fakeWorker()
+    const temp = join(root, 'temp')
+    mkdirSync(temp)
+    process.env.INPUT_GAFFER_UPLOAD_TOKEN = 'gfr_x'
+    jest.spyOn(core, 'setSecret').mockImplementation()
+    jest.spyOn(core, 'exportVariable').mockImplementation()
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 'log_1',
+          ci_job_key: JOB,
+          job_token: 'jt_secret',
+          records_url: 'https://x/records'
+        }),
+        { status: 200 }
+      )
+    )
+    const spawned = jest
+      .mocked(spawn)
+      .mockReturnValue({ unref: () => {} } as ChildProcess)
+    const env = {
+      ...HOSTED,
+      PATH: '/usr/bin',
+      HOME: '/home/runner',
+      RUNNER_TEMP: temp,
+      RUNNER_TRACKING_ID: 'github_1',
+      INPUT_GAFFER_UPLOAD_TOKEN: 'gfr_x',
+      ACTIONS_RUNTIME_TOKEN: 'rt',
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'it',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token',
+      GITHUB_TOKEN: 'ghs_x'
+    }
+    expect(await start(env, 'linux', proc)).toBe(
+      'Gaffer log streaming is on: job log log_1'
+    )
+    const childEnv = spawned.mock.calls[0][2]?.env as Record<string, string>
+    expect(Object.keys(childEnv).sort()).toEqual(
+      [
+        'HOME',
+        'PATH',
+        READER_ENV.recordsUrl,
+        READER_ENV.jobTokenFile,
+        READER_ENV.pagesDir,
+        READER_ENV.jobRecordId,
+        READER_ENV.workerPid
+      ].sort()
+    )
+    expect(JSON.stringify(spawned.mock.calls[0])).not.toContain('jt_secret')
+    const tokenFile = childEnv[READER_ENV.jobTokenFile]
+    expect(readFileSync(tokenFile, 'utf8')).toBe('jt_secret')
+    expect(statSync(tokenFile).mode & 0o777).toBe(0o600)
   })
 })

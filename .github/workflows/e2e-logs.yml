@@ -17,6 +17,10 @@ permissions:
 jobs:
   stream:
     name: Stream this job's log to staging
+    # A fork PR gets no OIDC token for staging; skip rather than show a red check.
+    if:
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       id-token: write # the logs action authenticates with the OIDC token

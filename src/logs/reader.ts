@@ -4,7 +4,15 @@
  * the per-step files. Ported from the spike `scripts/spike/runner-diag-tail.mjs`
  * in gaffer-sh/gaffer (GAF-936).
  */
-import { closeSync, fstatSync, openSync, readdirSync, readSync } from 'fs'
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readSync,
+  rmSync
+} from 'fs'
 import { join } from 'path'
 
 import {
@@ -19,7 +27,7 @@ export const SCAN_MS = 250
 export const SEND_MS = 2000
 export const HEARTBEAT_MS = 30_000
 export const MAX_BACKOFF_MS = 30_000
-/** Attempts for the `final` batch (503 `archive_failed`, network errors). */
+/** Attempts per batch while sending the final drain (503 `archive_failed`, network errors). */
 export const FINAL_ATTEMPTS = 6
 /** The job token lasts 7 hours; a hosted job at most 6. */
 export const MAX_LIFETIME_MS = 7 * 60 * 60 * 1000
@@ -27,11 +35,11 @@ export const MAX_LIFETIME_MS = 7 * 60 * 60 * 1000
 /** Env vars main hands the detached reader. */
 export const READER_ENV = {
   recordsUrl: 'GAFFER_CI_LOG_RECORDS_URL',
-  jobToken: 'GAFFER_CI_LOG_JOB_TOKEN',
+  /** A 0600 file holding the job token; the reader deletes it once read. */
+  jobTokenFile: 'GAFFER_CI_LOG_JOB_TOKEN_FILE',
   pagesDir: 'GAFFER_CI_LOG_PAGES_DIR',
   jobRecordId: 'GAFFER_CI_LOG_JOB_RECORD_ID',
-  workerPid: 'GAFFER_CI_LOG_WORKER_PID',
-  statusFile: 'GAFFER_CI_LOG_STATUS_FILE'
+  workerPid: 'GAFFER_CI_LOG_WORKER_PID'
 } as const
 
 /** `<timeline id>_<record id>_<page>.log`, as the runner's PagingLogger names them. */
@@ -51,7 +59,6 @@ export interface ReaderOptions {
   /** POSTs one gzipped batch; rejects on a network error. */
   send: (body: Buffer) => Promise<Reply>
   log?: (message: string) => void
-  onAck?: (bytes: number) => void
   sleep?: (ms: number) => Promise<void>
   now?: () => number
   scanMs?: number
@@ -81,7 +88,14 @@ export class Reader implements PageSource {
   private readonly now: () => number
 
   constructor(private readonly options: ReaderOptions) {
-    this.log = options.log ?? (() => {})
+    // A log write that throws (e.g. ENOSPC) must not stop the final batch.
+    this.log = message => {
+      try {
+        options.log?.(message)
+      } catch {
+        // ignored
+      }
+    }
     this.sleep =
       options.sleep ??
       (async ms => new Promise(resolve => setTimeout(resolve, ms)))
@@ -152,12 +166,13 @@ export class Reader implements PageSource {
 
   /**
    * Sends what is new. Not final: returns once caught up or after one failed
-   * attempt. Final: retries a bounded number of times, then stops for good.
+   * attempt. Final: drains everything in as many batches as it takes, marks
+   * only the last one final, and retries each a bounded number of times.
    */
   async flush(final: boolean): Promise<void> {
     let attempts = 0
     while (!this.stopped) {
-      const records = readRecords(this, this.acked)
+      const { records, done } = readRecords(this, this.acked)
       const stepsJson = JSON.stringify(this.stepList())
       const stepsChanged = stepsJson !== this.sentSteps
       const quiet =
@@ -167,10 +182,11 @@ export class Reader implements PageSource {
       const batch = encodeBatch(
         records,
         stepsChanged ? this.stepList() : undefined,
-        final
+        final && done
       )
       const outcome = await this.post(batch.body, batch.final)
       if (outcome === 'sent') {
+        attempts = 0
         if (stepsChanged) this.sentSteps = stepsJson
         if (batch.final) this.stopped = true
         continue
@@ -264,7 +280,6 @@ export class Reader implements PageSource {
         this.pages.delete(page)
       }
     }
-    this.options.onAck?.(this.bytes)
   }
 
   private endStep(file: StepFile): void {
@@ -290,6 +305,15 @@ export class Reader implements PageSource {
       if (file.fd !== null) closeSync(file.fd)
       file.fd = null
     }
+  }
+}
+
+/** Reads the job token main left for the reader, then deletes the file. */
+export function takeToken(file: string): string {
+  try {
+    return readFileSync(file, 'utf8')
+  } finally {
+    rmSync(file, { force: true })
   }
 }
 

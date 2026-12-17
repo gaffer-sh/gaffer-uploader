@@ -33,21 +33,22 @@ export interface PageSource {
 
 /**
  * Reads records from `from` onward: whole pages in order, a page only after
- * the previous one is drained and the next one exists.
+ * the previous one is drained and the next one exists. `done` is false when
+ * the raw cap stopped it, so more may be waiting.
  */
 export function readRecords(
   source: PageSource,
   from: Position,
   maxRawBytes = BATCH_MAX_RAW_BYTES
-): RawRecord[] {
+): { records: RawRecord[]; done: boolean } {
   const records: RawRecord[] = []
   let { page, offset } = from
   let total = 0
   while (total < maxRawBytes) {
     const size = source.size(page)
-    if (size === undefined) break
+    if (size === undefined) return { records, done: true }
     if (offset >= size) {
-      if (source.size(page + 1) === undefined) break
+      if (source.size(page + 1) === undefined) return { records, done: true }
       page += 1
       offset = 0
       continue
@@ -58,12 +59,12 @@ export function readRecords(
       maxRawBytes - total
     )
     const bytes = source.read(page, offset, length)
-    if (bytes.length === 0) break
+    if (bytes.length === 0) return { records, done: true }
     records.push({ page, offset, bytes })
     offset += bytes.length
     total += bytes.length
   }
-  return records
+  return { records, done: false }
 }
 
 export interface EncodedBatch {

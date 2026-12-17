@@ -25661,7 +25661,8 @@ exports.BODY_MAX_BYTES = 1024 * 1024;
 exports.BATCH_MAX_RAW_BYTES = 5 * 1024 * 1024;
 /**
  * Reads records from `from` onward: whole pages in order, a page only after
- * the previous one is drained and the next one exists.
+ * the previous one is drained and the next one exists. `done` is false when
+ * the raw cap stopped it, so more may be waiting.
  */
 function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
     const records = [];
@@ -25670,10 +25671,10 @@ function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
     while (total < maxRawBytes) {
         const size = source.size(page);
         if (size === undefined)
-            break;
+            return { records, done: true };
         if (offset >= size) {
             if (source.size(page + 1) === undefined)
-                break;
+                return { records, done: true };
             page += 1;
             offset = 0;
             continue;
@@ -25681,12 +25682,12 @@ function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
         const length = Math.min(size - offset, exports.RECORD_MAX_BYTES, maxRawBytes - total);
         const bytes = source.read(page, offset, length);
         if (bytes.length === 0)
-            break;
+            return { records, done: true };
         records.push({ page, offset, bytes });
         offset += bytes.length;
         total += bytes.length;
     }
-    return records;
+    return { records, done: false };
 }
 /**
  * Gzips the batch JSON, dropping trailing records until the body fits
@@ -25775,7 +25776,8 @@ const reader_1 = __nccwpck_require__(3269);
 const DEFAULT_API_URL = 'https://app.gaffer.sh';
 const JOB_RECORD_ID = /^[\w-]{1,128}$/;
 const WORKER_JOB_ID = /Job ID ([0-9a-f-]{36})/i;
-const FIRST_ACK_WAIT_MS = 10_000;
+/** Each request to a hung server delays the job, so both give up fast. */
+const REQUEST_TIMEOUT_MS = 5_000;
 /** Finds this job's Runner.Worker, its `_diag/pages` folder and job record id, or why it can't. */
 function findRunnerJob(env, platform = process.platform, procDir = '/proc') {
     if (platform !== 'linux')
@@ -25826,7 +25828,7 @@ async function fetchOidcToken(env, audience) {
     url.searchParams.set('audience', audience);
     const response = await fetch(url, {
         headers: { authorization: `bearer ${requestToken}` },
-        signal: AbortSignal.timeout(15_000)
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
     if (!response.ok)
         return null;
@@ -25860,7 +25862,7 @@ async function openJob(apiUrl, bearer, body) {
                 'content-type': 'application/json'
             },
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(30_000)
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
         });
     }
     catch {
@@ -25875,33 +25877,31 @@ async function openJob(apiUrl, bearer, body) {
         return 'Gaffer sent an unexpected reply';
     return reply;
 }
-function spawnReader(env, job, reply, statusFile) {
+/**
+ * Starts the reader with an env built from scratch: no inputs, no ACTIONS_*
+ * tokens, and no RUNNER_TRACKING_ID, as the runner kills processes carrying
+ * it at "Complete job", before the final flush. The job token goes in a 0600
+ * file the reader deletes once read.
+ */
+function spawnReader(env, job, reply) {
     const temp = env.RUNNER_TEMP || (0, os_1.tmpdir)();
+    const tokenFile = (0, path_1.join)(temp, 'gaffer-ci-log-token');
+    (0, fs_1.rmSync)(tokenFile, { force: true });
+    (0, fs_1.writeFileSync)(tokenFile, reply.job_token, { mode: 0o600, flag: 'wx' });
     const out = (0, fs_1.openSync)((0, path_1.join)(temp, 'gaffer-ci-log-reader.log'), 'a');
-    const childEnv = {
-        ...env,
-        [reader_1.READER_ENV.recordsUrl]: reply.records_url,
-        [reader_1.READER_ENV.jobToken]: reply.job_token,
-        [reader_1.READER_ENV.pagesDir]: job.pagesDir,
-        [reader_1.READER_ENV.jobRecordId]: job.jobRecordId,
-        [reader_1.READER_ENV.workerPid]: job.workerPid,
-        [reader_1.READER_ENV.statusFile]: statusFile
-    };
-    // The runner kills processes carrying this job's tracking id at "Complete job", before the final flush.
-    delete childEnv.RUNNER_TRACKING_ID;
     (0, child_process_1.spawn)(process.execPath, [(0, path_1.join)(__dirname, 'reader', 'index.js')], {
         detached: true,
-        env: childEnv,
+        env: {
+            PATH: env.PATH,
+            HOME: env.HOME,
+            [reader_1.READER_ENV.recordsUrl]: reply.records_url,
+            [reader_1.READER_ENV.jobTokenFile]: tokenFile,
+            [reader_1.READER_ENV.pagesDir]: job.pagesDir,
+            [reader_1.READER_ENV.jobRecordId]: job.jobRecordId,
+            [reader_1.READER_ENV.workerPid]: job.workerPid
+        },
         stdio: ['ignore', out, out]
     }).unref();
-}
-async function waitForFirstAck(statusFile) {
-    for (let waited = 0; waited < FIRST_ACK_WAIT_MS; waited += 250) {
-        if ((0, fs_1.existsSync)(statusFile))
-            return Number((0, fs_1.readFileSync)(statusFile, 'utf8')) || 0;
-        await new Promise(resolve => setTimeout(resolve, 250));
-    }
-    return 0;
 }
 /** Does the work and returns the one notice to print. */
 async function start(env = process.env, platform = process.platform, procDir = '/proc') {
@@ -25919,11 +25919,8 @@ async function start(env = process.env, platform = process.platform, procDir = '
         return off(reply);
     core.setSecret(reply.job_token);
     core.exportVariable('GAFFER_CI_JOB_KEY', reply.ci_job_key);
-    const statusFile = (0, path_1.join)(env.RUNNER_TEMP || (0, os_1.tmpdir)(), 'gaffer-ci-log-status');
-    (0, fs_1.rmSync)(statusFile, { force: true });
-    spawnReader(env, job, reply, statusFile);
-    const bytes = await waitForFirstAck(statusFile);
-    return `Gaffer log streaming is on: job log ${reply.id}, ${bytes} bytes acknowledged so far`;
+    spawnReader(env, job, reply);
+    return `Gaffer log streaming is on: job log ${reply.id}`;
 }
 function off(reason) {
     return `Gaffer log streaming is off: ${reason}`;
@@ -25949,6 +25946,7 @@ async function run() {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.Reader = exports.READER_ENV = exports.MAX_LIFETIME_MS = exports.FINAL_ATTEMPTS = exports.MAX_BACKOFF_MS = exports.HEARTBEAT_MS = exports.SEND_MS = exports.SCAN_MS = void 0;
+exports.takeToken = takeToken;
 exports.readJson = readJson;
 /**
  * Follows the runner's own `_diag/pages` files for one job and streams the
@@ -25963,18 +25961,18 @@ exports.SCAN_MS = 250;
 exports.SEND_MS = 2000;
 exports.HEARTBEAT_MS = 30_000;
 exports.MAX_BACKOFF_MS = 30_000;
-/** Attempts for the `final` batch (503 `archive_failed`, network errors). */
+/** Attempts per batch while sending the final drain (503 `archive_failed`, network errors). */
 exports.FINAL_ATTEMPTS = 6;
 /** The job token lasts 7 hours; a hosted job at most 6. */
 exports.MAX_LIFETIME_MS = 7 * 60 * 60 * 1000;
 /** Env vars main hands the detached reader. */
 exports.READER_ENV = {
     recordsUrl: 'GAFFER_CI_LOG_RECORDS_URL',
-    jobToken: 'GAFFER_CI_LOG_JOB_TOKEN',
+    /** A 0600 file holding the job token; the reader deletes it once read. */
+    jobTokenFile: 'GAFFER_CI_LOG_JOB_TOKEN_FILE',
     pagesDir: 'GAFFER_CI_LOG_PAGES_DIR',
     jobRecordId: 'GAFFER_CI_LOG_JOB_RECORD_ID',
-    workerPid: 'GAFFER_CI_LOG_WORKER_PID',
-    statusFile: 'GAFFER_CI_LOG_STATUS_FILE'
+    workerPid: 'GAFFER_CI_LOG_WORKER_PID'
 };
 /** `<timeline id>_<record id>_<page>.log`, as the runner's PagingLogger names them. */
 const PAGE_FILE = /^[0-9a-f-]+_([0-9a-f-]+)_(\d+)\.log$/i;
@@ -25995,7 +25993,15 @@ class Reader {
     now;
     constructor(options) {
         this.options = options;
-        this.log = options.log ?? (() => { });
+        // A log write that throws (e.g. ENOSPC) must not stop the final batch.
+        this.log = message => {
+            try {
+                options.log?.(message);
+            }
+            catch {
+                // ignored
+            }
+        };
         this.sleep =
             options.sleep ??
                 (async (ms) => new Promise(resolve => setTimeout(resolve, ms)));
@@ -26062,21 +26068,23 @@ class Reader {
     }
     /**
      * Sends what is new. Not final: returns once caught up or after one failed
-     * attempt. Final: retries a bounded number of times, then stops for good.
+     * attempt. Final: drains everything in as many batches as it takes, marks
+     * only the last one final, and retries each a bounded number of times.
      */
     async flush(final) {
         let attempts = 0;
         while (!this.stopped) {
-            const records = (0, batch_1.readRecords)(this, this.acked);
+            const { records, done } = (0, batch_1.readRecords)(this, this.acked);
             const stepsJson = JSON.stringify(this.stepList());
             const stepsChanged = stepsJson !== this.sentSteps;
             const quiet = this.now() - this.lastSentAt >=
                 (this.options.heartbeatMs ?? exports.HEARTBEAT_MS);
             if (!final && records.length === 0 && !stepsChanged && !quiet)
                 return;
-            const batch = (0, batch_1.encodeBatch)(records, stepsChanged ? this.stepList() : undefined, final);
+            const batch = (0, batch_1.encodeBatch)(records, stepsChanged ? this.stepList() : undefined, final && done);
             const outcome = await this.post(batch.body, batch.final);
             if (outcome === 'sent') {
+                attempts = 0;
                 if (stepsChanged)
                     this.sentSteps = stepsJson;
                 if (batch.final)
@@ -26171,7 +26179,6 @@ class Reader {
                 this.pages.delete(page);
             }
         }
-        this.options.onAck?.(this.bytes);
     }
     endStep(file) {
         describeStep(file, true);
@@ -26201,6 +26208,15 @@ class Reader {
     }
 }
 exports.Reader = Reader;
+/** Reads the job token main left for the reader, then deletes the file. */
+function takeToken(file) {
+    try {
+        return (0, fs_1.readFileSync)(file, 'utf8');
+    }
+    finally {
+        (0, fs_1.rmSync)(file, { force: true });
+    }
+}
 /** A reply's JSON body, or null when it has none. */
 async function readJson(response) {
     try {

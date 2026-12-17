@@ -1,10 +1,18 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { randomBytes } from 'crypto'
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { gunzipSync } from 'zlib'
 
-import { CiJobStep, Position } from '../src/logs/batch'
-import { FINAL_ATTEMPTS, Reader, Reply } from '../src/logs/reader'
+import { BATCH_MAX_RAW_BYTES, CiJobStep, Position } from '../src/logs/batch'
+import { FINAL_ATTEMPTS, Reader, Reply, takeToken } from '../src/logs/reader'
 
 const TIMELINE = '3b8f6383-f07d-8aee-8474-e0fe38ee9fb0'
 const JOB = '19552f07-eae4-5736-999b-1eb674c83d89'
@@ -92,13 +100,12 @@ afterEach(() => {
 describe('Reader', () => {
   it('sends job pages raw (BOM included) and acknowledges positions', async () => {
     page(1, `${BOM}2026-12-17T00:00:00.0000000Z hello ü\n`)
-    const acks: number[] = []
-    const r = reader({ onAck: bytes => acks.push(bytes) })
+    const r = reader()
     r.scan()
     await r.flush(false)
     expect(server.log).toBe(`${BOM}2026-12-17T00:00:00.0000000Z hello ü\n`)
     expect(r.acked).toEqual(server.expected)
-    expect(acks).toEqual([server.bytes])
+    expect(r.bytes).toBe(server.bytes)
   })
 
   it('ignores per-step pages as records', async () => {
@@ -202,6 +209,73 @@ describe('Reader', () => {
     expect(r2.stopped).toBe(true)
   })
 
+  it('drains more than 5 MiB pending at the end in order, and marks only the last batch final', async () => {
+    const text = Array.from(
+      { length: 120_000 },
+      (_, i) => `line ${i} ${'x'.repeat(i % 97)}\n`
+    ).join('')
+    expect(Buffer.byteLength(text)).toBeGreaterThan(BATCH_MAX_RAW_BYTES)
+    page(1, text)
+    page(2, 'tail\n')
+    const r = reader()
+    r.scan()
+    await r.flush(true)
+    expect(server.log).toBe(`${text}tail\n`)
+    expect(server.batches.length).toBeGreaterThan(1)
+    expect(server.batches.map(b => b.final === true)).toEqual([
+      ...Array(server.batches.length - 1).fill(false),
+      true
+    ])
+    expect(r.stopped).toBe(true)
+  })
+
+  it('keeps sending when the encoder drops records to fit 1 MiB, and marks only the last batch final', async () => {
+    const bytes = randomBytes(1536 * 1024)
+    appendFileSync(join(dir, `${TIMELINE}_${JOB}_1.log`), bytes)
+    const r = reader()
+    r.scan()
+    await r.flush(true)
+    const sent = server.batches.flatMap(b =>
+      b.records.map(record => Buffer.from(record.data, 'base64'))
+    )
+    expect(Buffer.concat(sent)).toEqual(bytes)
+    expect(server.batches.length).toBeGreaterThan(1)
+    expect(server.batches.filter(b => b.final)).toHaveLength(1)
+    expect(server.batches.at(-1)?.final).toBe(true)
+  })
+
+  it('caps the retries of each request, not the number of batches in the final drain', async () => {
+    page(1, 'x'.repeat(BATCH_MAX_RAW_BYTES * 2))
+    let calls = 0
+    // Every batch fails FINAL_ATTEMPTS - 1 times before it goes through.
+    const r = reader({
+      send: async body => {
+        calls += 1
+        if (calls % FINAL_ATTEMPTS === 0) return server.send(body)
+        return { status: 503, json: { error: 'archive_failed' } }
+      }
+    })
+    r.scan()
+    await r.flush(true)
+    expect(server.bytes).toBe(BATCH_MAX_RAW_BYTES * 2)
+    expect(server.batches.length).toBeGreaterThan(1)
+    expect(server.batches.at(-1)?.final).toBe(true)
+  })
+
+  it('keeps going when its log throws (a full disk)', async () => {
+    page(1, 'abc')
+    server.queued.push(new Error('ECONNRESET'))
+    const r = reader({
+      log: () => {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    })
+    r.scan()
+    await r.flush(true)
+    expect(server.log).toBe('abc')
+    expect(server.batches.at(-1)?.final).toBe(true)
+  })
+
   it('sends a heartbeat after 30 s of quiet, and nothing before', async () => {
     page(1, 'abc')
     const r = reader()
@@ -269,5 +343,15 @@ describe('Reader', () => {
     r.scan()
     expect(r.pages.size).toBe(0)
     expect(r.steps.size).toBe(0)
+  })
+})
+
+describe('takeToken', () => {
+  it('reads the token file and deletes it', () => {
+    const file = join(dir, 'token')
+    writeFileSync(file, 'jt_secret', { mode: 0o600 })
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    expect(takeToken(file)).toBe('jt_secret')
+    expect(existsSync(file)).toBe(false)
   })
 })

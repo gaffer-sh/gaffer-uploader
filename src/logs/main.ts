@@ -11,7 +11,8 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
-  rmSync
+  rmSync,
+  writeFileSync
 } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
@@ -21,7 +22,8 @@ import { READER_ENV, readJson } from './reader'
 const DEFAULT_API_URL = 'https://app.gaffer.sh'
 const JOB_RECORD_ID = /^[\w-]{1,128}$/
 const WORKER_JOB_ID = /Job ID ([0-9a-f-]{36})/i
-const FIRST_ACK_WAIT_MS = 10_000
+/** Each request to a hung server delays the job, so both give up fast. */
+const REQUEST_TIMEOUT_MS = 5_000
 
 type Env = Record<string, string | undefined>
 
@@ -99,7 +101,7 @@ export async function fetchOidcToken(
   url.searchParams.set('audience', audience)
   const response = await fetch(url, {
     headers: { authorization: `bearer ${requestToken}` },
-    signal: AbortSignal.timeout(15_000)
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   })
   if (!response.ok) return null
   const value = ((await response.json()) as { value?: string }).value
@@ -142,7 +144,7 @@ export async function openJob(
         'content-type': 'application/json'
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000)
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     })
   } catch {
     return `could not reach ${apiUrl}`
@@ -157,39 +159,31 @@ export async function openJob(
   return reply
 }
 
-function spawnReader(
-  env: Env,
-  job: RunnerJob,
-  reply: OpenReply,
-  statusFile: string
-): void {
+/**
+ * Starts the reader with an env built from scratch: no inputs, no ACTIONS_*
+ * tokens, and no RUNNER_TRACKING_ID, as the runner kills processes carrying
+ * it at "Complete job", before the final flush. The job token goes in a 0600
+ * file the reader deletes once read.
+ */
+function spawnReader(env: Env, job: RunnerJob, reply: OpenReply): void {
   const temp = env.RUNNER_TEMP || tmpdir()
+  const tokenFile = join(temp, 'gaffer-ci-log-token')
+  rmSync(tokenFile, { force: true })
+  writeFileSync(tokenFile, reply.job_token, { mode: 0o600, flag: 'wx' })
   const out = openSync(join(temp, 'gaffer-ci-log-reader.log'), 'a')
-  const childEnv: Env = {
-    ...env,
-    [READER_ENV.recordsUrl]: reply.records_url,
-    [READER_ENV.jobToken]: reply.job_token,
-    [READER_ENV.pagesDir]: job.pagesDir,
-    [READER_ENV.jobRecordId]: job.jobRecordId,
-    [READER_ENV.workerPid]: job.workerPid,
-    [READER_ENV.statusFile]: statusFile
-  }
-  // The runner kills processes carrying this job's tracking id at "Complete job", before the final flush.
-  delete childEnv.RUNNER_TRACKING_ID
   spawn(process.execPath, [join(__dirname, 'reader', 'index.js')], {
     detached: true,
-    env: childEnv,
+    env: {
+      PATH: env.PATH,
+      HOME: env.HOME,
+      [READER_ENV.recordsUrl]: reply.records_url,
+      [READER_ENV.jobTokenFile]: tokenFile,
+      [READER_ENV.pagesDir]: job.pagesDir,
+      [READER_ENV.jobRecordId]: job.jobRecordId,
+      [READER_ENV.workerPid]: job.workerPid
+    },
     stdio: ['ignore', out, out]
   }).unref()
-}
-
-async function waitForFirstAck(statusFile: string): Promise<number> {
-  for (let waited = 0; waited < FIRST_ACK_WAIT_MS; waited += 250) {
-    if (existsSync(statusFile))
-      return Number(readFileSync(statusFile, 'utf8')) || 0
-    await new Promise(resolve => setTimeout(resolve, 250))
-  }
-  return 0
 }
 
 /** Does the work and returns the one notice to print. */
@@ -222,11 +216,8 @@ export async function start(
   core.setSecret(reply.job_token)
   core.exportVariable('GAFFER_CI_JOB_KEY', reply.ci_job_key)
 
-  const statusFile = join(env.RUNNER_TEMP || tmpdir(), 'gaffer-ci-log-status')
-  rmSync(statusFile, { force: true })
-  spawnReader(env, job, reply, statusFile)
-  const bytes = await waitForFirstAck(statusFile)
-  return `Gaffer log streaming is on: job log ${reply.id}, ${bytes} bytes acknowledged so far`
+  spawnReader(env, job, reply)
+  return `Gaffer log streaming is on: job log ${reply.id}`
 }
 
 function off(reason: string): string {

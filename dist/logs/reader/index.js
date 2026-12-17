@@ -19,7 +19,8 @@ exports.BODY_MAX_BYTES = 1024 * 1024;
 exports.BATCH_MAX_RAW_BYTES = 5 * 1024 * 1024;
 /**
  * Reads records from `from` onward: whole pages in order, a page only after
- * the previous one is drained and the next one exists.
+ * the previous one is drained and the next one exists. `done` is false when
+ * the raw cap stopped it, so more may be waiting.
  */
 function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
     const records = [];
@@ -28,10 +29,10 @@ function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
     while (total < maxRawBytes) {
         const size = source.size(page);
         if (size === undefined)
-            break;
+            return { records, done: true };
         if (offset >= size) {
             if (source.size(page + 1) === undefined)
-                break;
+                return { records, done: true };
             page += 1;
             offset = 0;
             continue;
@@ -39,12 +40,12 @@ function readRecords(source, from, maxRawBytes = exports.BATCH_MAX_RAW_BYTES) {
         const length = Math.min(size - offset, exports.RECORD_MAX_BYTES, maxRawBytes - total);
         const bytes = source.read(page, offset, length);
         if (bytes.length === 0)
-            break;
+            return { records, done: true };
         records.push({ page, offset, bytes });
         offset += bytes.length;
         total += bytes.length;
     }
-    return records;
+    return { records, done: false };
 }
 /**
  * Gzips the batch JSON, dropping trailing records until the body fits
@@ -80,6 +81,7 @@ function encodeBatch(records, steps, final) {
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.Reader = exports.READER_ENV = exports.MAX_LIFETIME_MS = exports.FINAL_ATTEMPTS = exports.MAX_BACKOFF_MS = exports.HEARTBEAT_MS = exports.SEND_MS = exports.SCAN_MS = void 0;
+exports.takeToken = takeToken;
 exports.readJson = readJson;
 /**
  * Follows the runner's own `_diag/pages` files for one job and streams the
@@ -94,18 +96,18 @@ exports.SCAN_MS = 250;
 exports.SEND_MS = 2000;
 exports.HEARTBEAT_MS = 30_000;
 exports.MAX_BACKOFF_MS = 30_000;
-/** Attempts for the `final` batch (503 `archive_failed`, network errors). */
+/** Attempts per batch while sending the final drain (503 `archive_failed`, network errors). */
 exports.FINAL_ATTEMPTS = 6;
 /** The job token lasts 7 hours; a hosted job at most 6. */
 exports.MAX_LIFETIME_MS = 7 * 60 * 60 * 1000;
 /** Env vars main hands the detached reader. */
 exports.READER_ENV = {
     recordsUrl: 'GAFFER_CI_LOG_RECORDS_URL',
-    jobToken: 'GAFFER_CI_LOG_JOB_TOKEN',
+    /** A 0600 file holding the job token; the reader deletes it once read. */
+    jobTokenFile: 'GAFFER_CI_LOG_JOB_TOKEN_FILE',
     pagesDir: 'GAFFER_CI_LOG_PAGES_DIR',
     jobRecordId: 'GAFFER_CI_LOG_JOB_RECORD_ID',
-    workerPid: 'GAFFER_CI_LOG_WORKER_PID',
-    statusFile: 'GAFFER_CI_LOG_STATUS_FILE'
+    workerPid: 'GAFFER_CI_LOG_WORKER_PID'
 };
 /** `<timeline id>_<record id>_<page>.log`, as the runner's PagingLogger names them. */
 const PAGE_FILE = /^[0-9a-f-]+_([0-9a-f-]+)_(\d+)\.log$/i;
@@ -126,7 +128,15 @@ class Reader {
     now;
     constructor(options) {
         this.options = options;
-        this.log = options.log ?? (() => { });
+        // A log write that throws (e.g. ENOSPC) must not stop the final batch.
+        this.log = message => {
+            try {
+                options.log?.(message);
+            }
+            catch {
+                // ignored
+            }
+        };
         this.sleep =
             options.sleep ??
                 (async (ms) => new Promise(resolve => setTimeout(resolve, ms)));
@@ -193,21 +203,23 @@ class Reader {
     }
     /**
      * Sends what is new. Not final: returns once caught up or after one failed
-     * attempt. Final: retries a bounded number of times, then stops for good.
+     * attempt. Final: drains everything in as many batches as it takes, marks
+     * only the last one final, and retries each a bounded number of times.
      */
     async flush(final) {
         let attempts = 0;
         while (!this.stopped) {
-            const records = (0, batch_1.readRecords)(this, this.acked);
+            const { records, done } = (0, batch_1.readRecords)(this, this.acked);
             const stepsJson = JSON.stringify(this.stepList());
             const stepsChanged = stepsJson !== this.sentSteps;
             const quiet = this.now() - this.lastSentAt >=
                 (this.options.heartbeatMs ?? exports.HEARTBEAT_MS);
             if (!final && records.length === 0 && !stepsChanged && !quiet)
                 return;
-            const batch = (0, batch_1.encodeBatch)(records, stepsChanged ? this.stepList() : undefined, final);
+            const batch = (0, batch_1.encodeBatch)(records, stepsChanged ? this.stepList() : undefined, final && done);
             const outcome = await this.post(batch.body, batch.final);
             if (outcome === 'sent') {
+                attempts = 0;
                 if (stepsChanged)
                     this.sentSteps = stepsJson;
                 if (batch.final)
@@ -302,7 +314,6 @@ class Reader {
                 this.pages.delete(page);
             }
         }
-        this.options.onAck?.(this.bytes);
     }
     endStep(file) {
         describeStep(file, true);
@@ -332,6 +343,15 @@ class Reader {
     }
 }
 exports.Reader = Reader;
+/** Reads the job token main left for the reader, then deletes the file. */
+function takeToken(file) {
+    try {
+        return (0, fs_1.readFileSync)(file, 'utf8');
+    }
+    finally {
+        (0, fs_1.rmSync)(file, { force: true });
+    }
+}
 /** A reply's JSON body, or null when it has none. */
 async function readJson(response) {
     try {
@@ -438,21 +458,27 @@ var exports = __webpack_exports__;
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 /**
  * Entry of the detached reader process that `logs` main spawns. Its stdout
- * goes to a file under RUNNER_TEMP, never to the job log, and never carries
- * a token.
+ * goes to a file under RUNNER_TEMP, never to the job log. It gets the job
+ * token from a 0600 file it deletes on start, never from env or argv.
  */
 const fs_1 = __nccwpck_require__(896);
 const reader_1 = __nccwpck_require__(269);
+// A full disk must not crash the reader through an unhandled stream error.
+process.stdout.on('error', () => { });
+process.stderr.on('error', () => { });
 function log(message) {
-    console.log(`${new Date().toISOString()} ${message}`);
+    try {
+        console.log(`${new Date().toISOString()} ${message}`);
+    }
+    catch {
+        // ignored: logging never stops the reader
+    }
 }
 async function follow() {
     const env = process.env;
     const recordsUrl = env[reader_1.READER_ENV.recordsUrl];
-    const jobToken = env[reader_1.READER_ENV.jobToken];
-    delete env[reader_1.READER_ENV.jobToken];
+    const jobToken = (0, reader_1.takeToken)(env[reader_1.READER_ENV.jobTokenFile]);
     const workerPid = env[reader_1.READER_ENV.workerPid];
-    const statusFile = env[reader_1.READER_ENV.statusFile];
     const reader = new reader_1.Reader({
         pagesDir: env[reader_1.READER_ENV.pagesDir],
         jobRecordId: env[reader_1.READER_ENV.jobRecordId],
@@ -473,11 +499,7 @@ async function follow() {
                 json: await (0, reader_1.readJson)(response)
             };
         },
-        log,
-        onAck: bytes => {
-            if (statusFile)
-                (0, fs_1.writeFileSync)(statusFile, String(bytes));
-        }
+        log
     });
     log(`following ${env[reader_1.READER_ENV.pagesDir]} for worker ${workerPid}`);
     await reader.run();

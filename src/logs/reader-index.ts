@@ -1,23 +1,29 @@
 /**
  * Entry of the detached reader process that `logs` main spawns. Its stdout
- * goes to a file under RUNNER_TEMP, never to the job log, and never carries
- * a token.
+ * goes to a file under RUNNER_TEMP, never to the job log. It gets the job
+ * token from a 0600 file it deletes on start, never from env or argv.
  */
-import { existsSync, writeFileSync } from 'fs'
+import { existsSync } from 'fs'
 
-import { READER_ENV, Reader, readJson } from './reader'
+import { READER_ENV, Reader, readJson, takeToken } from './reader'
+
+// A full disk must not crash the reader through an unhandled stream error.
+process.stdout.on('error', () => {})
+process.stderr.on('error', () => {})
 
 function log(message: string): void {
-  console.log(`${new Date().toISOString()} ${message}`)
+  try {
+    console.log(`${new Date().toISOString()} ${message}`)
+  } catch {
+    // ignored: logging never stops the reader
+  }
 }
 
 async function follow(): Promise<void> {
   const env = process.env
   const recordsUrl = env[READER_ENV.recordsUrl] as string
-  const jobToken = env[READER_ENV.jobToken] as string
-  delete env[READER_ENV.jobToken]
+  const jobToken = takeToken(env[READER_ENV.jobTokenFile] as string)
   const workerPid = env[READER_ENV.workerPid]
-  const statusFile = env[READER_ENV.statusFile]
 
   const reader = new Reader({
     pagesDir: env[READER_ENV.pagesDir] as string,
@@ -39,10 +45,7 @@ async function follow(): Promise<void> {
         json: await readJson(response)
       }
     },
-    log,
-    onAck: bytes => {
-      if (statusFile) writeFileSync(statusFile, String(bytes))
-    }
+    log
   })
   log(`following ${env[READER_ENV.pagesDir]} for worker ${workerPid}`)
   await reader.run()
