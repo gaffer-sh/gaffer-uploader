@@ -12,12 +12,26 @@ import { join } from 'path'
 import { gunzipSync } from 'zlib'
 
 import { BATCH_MAX_RAW_BYTES, CiJobStep, Position } from '../src/logs/batch'
-import { FINAL_ATTEMPTS, Reader, Reply, takeToken } from '../src/logs/reader'
+import {
+  FINAL_ATTEMPTS,
+  Reader,
+  Reply,
+  SCAN_MS,
+  SEND_MS,
+  takeToken
+} from '../src/logs/reader'
 
 const TIMELINE = '3b8f6383-f07d-8aee-8474-e0fe38ee9fb0'
 const JOB = '19552f07-eae4-5736-999b-1eb674c83d89'
 const STEP = 'a613e735-aba1-40a4-a088-f975095f135b'
 const BOM = '\uFEFF'
+
+/** A job-page line with the runner's timestamp. */
+function line(text: string): string {
+  return `2026-12-17T03:29:07.5693167Z ${text}\n`
+}
+const POST_JOB = line('Post job cleanup.')
+const LAST = line('Cleaning up orphan processes')
 
 interface Batch {
   records: { page: number; offset: number; data: string }[]
@@ -335,6 +349,117 @@ describe('Reader', () => {
     expect(server.batches.at(-1)?.final).toBe(true)
     expect(r.stopped).toBe(true)
     expect(r.pages.size).toBe(0)
+  })
+
+  it('without the last line, still ends when the worker exits (fallback)', async () => {
+    const file = page(1, POST_JOB)
+    let checks = 0
+    const r = reader({
+      isJobOver: () => {
+        checks += 1
+        if (checks === 3) appendFileSync(file, line('Cleaning up orphans'))
+        return checks > 3
+      }
+    })
+    await r.run()
+    expect(server.log).toBe(POST_JOB + line('Cleaning up orphans'))
+    expect(server.batches.filter(b => b.final)).toHaveLength(1)
+    expect(server.batches.at(-1)?.final).toBe(true)
+  })
+
+  it('ends on the last line mid-sleep within one scan interval, not at the 2 s tick', async () => {
+    jest.useFakeTimers({ now: Date.parse('2026-12-17T03:29:07Z') })
+    try {
+      const file = page(1, `${BOM}${line('build output')}${POST_JOB}`)
+      const r = new Reader({
+        pagesDir: dir,
+        jobRecordId: JOB,
+        isJobOver: () => false,
+        send: server.send
+      })
+      const done = r.run()
+      // The post-job phase wakes the sender once; it then naps 2 s.
+      await jest.advanceTimersByTimeAsync(500)
+      const before = server.batches.length
+      expect(server.batches.some(b => b.final)).toBe(false)
+      appendFileSync(file, LAST)
+      await jest.advanceTimersByTimeAsync(SCAN_MS)
+      await done
+      expect(server.batches.length).toBeGreaterThan(before)
+      expect(server.batches.at(-1)?.final).toBe(true)
+      expect(server.log).toBe(`${BOM}${line('build output')}${POST_JOB}${LAST}`)
+      expect(Date.now() - Date.parse('2026-12-17T03:29:07Z')).toBeLessThan(
+        SEND_MS
+      )
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('sends what it has as soon as the post-job phase begins', async () => {
+    jest.useFakeTimers({ now: 0 })
+    try {
+      const file = page(1, line('a'))
+      const r = new Reader({
+        pagesDir: dir,
+        jobRecordId: JOB,
+        isJobOver: () => false,
+        send: server.send
+      })
+      const done = r.run()
+      await jest.advanceTimersByTimeAsync(10)
+      appendFileSync(file, POST_JOB)
+      await jest.advanceTimersByTimeAsync(SCAN_MS)
+      expect(server.log).toBe(line('a') + POST_JOB)
+      appendFileSync(file, LAST)
+      await jest.advanceTimersByTimeAsync(SCAN_MS)
+      await done
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it.each([
+    [
+      'echoed by a step before the post-job phase',
+      `${line('Run echo')}${LAST}`
+    ],
+    [
+      'inside a ##[group] after the post-job phase began',
+      `${POST_JOB}${line('##[group]Run x')}${LAST}${line('##[endgroup]')}`
+    ],
+    [
+      'with trailing text',
+      `${POST_JOB}${line('Cleaning up orphan processes!')}`
+    ],
+    ['without a runner timestamp', `${POST_JOB}Cleaning up orphan processes\n`]
+  ])('does not end the stream on the text %s', async (_, text) => {
+    const file = page(1, text)
+    let checks = 0
+    const r = reader({
+      isJobOver: () => {
+        checks += 1
+        if (checks === 3) appendFileSync(file, line('still running'))
+        return checks > 3
+      }
+    })
+    await r.run()
+    expect(server.log).toBe(text + line('still running'))
+    expect(server.batches.filter(b => b.final)).toHaveLength(1)
+  })
+
+  it('drains more than 5 MiB with the last line on the last page, ending in exactly one final batch', async () => {
+    const text = Array.from({ length: 120_000 }, (_, i) =>
+      line(`line ${i} ${'x'.repeat(i % 97)}`)
+    ).join('')
+    expect(Buffer.byteLength(text)).toBeGreaterThan(BATCH_MAX_RAW_BYTES)
+    page(1, text)
+    page(2, `${POST_JOB}${line('git config')}${LAST}`)
+    const r = reader()
+    await r.run()
+    expect(server.log).toBe(`${text}${POST_JOB}${line('git config')}${LAST}`)
+    expect(server.batches.filter(b => b.final)).toHaveLength(1)
+    expect(server.batches.at(-1)?.final).toBe(true)
   })
 
   it('writes nothing for a page file name it does not know', () => {

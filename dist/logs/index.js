@@ -25977,6 +25977,12 @@ exports.READER_ENV = {
 /** `<timeline id>_<record id>_<page>.log`, as the runner's PagingLogger names them. */
 const PAGE_FILE = /^[0-9a-f-]+_([0-9a-f-]+)_(\d+)\.log$/i;
 const LINE_TIMESTAMP = /^\uFEFF?(\S+Z) (.*)$/;
+/** A job-page line: the runner's 28-character timestamp, a space, the text. */
+const JOB_LINE = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z (.*?)\r?$/;
+/** The first line of the first post step: from here on, only actions' post code runs. */
+const POST_JOB_LINE = 'Post job cleanup.';
+/** The runner's last line for a job, written by "Complete job". */
+const LAST_LINE = 'Cleaning up orphan processes';
 const STEP_HEAD_BYTES = 4096;
 class Reader {
     options;
@@ -25991,6 +25997,13 @@ class Reader {
     log;
     sleep;
     now;
+    /** How far the line watcher has read, and the unfinished line it holds. */
+    watched = { page: 1, offset: 0 };
+    partial = Buffer.alloc(0);
+    inGroup = false;
+    postJob = false;
+    woken = false;
+    wakeNap = () => { };
     constructor(options) {
         this.options = options;
         // A log write that throws (e.g. ENOSPC) must not stop the final batch.
@@ -26105,7 +26118,50 @@ class Reader {
                 return;
         }
     }
-    /** Follows the job until the runner's worker exits, then sends the rest with `final: true`. */
+    /**
+     * Reads the job page's new lines. Returns true once the runner's last line
+     * appears after the post-job phase began, outside any `##[group]`. Wakes the
+     * sender when the post-job phase begins, so only a few lines are left at the end.
+     */
+    watchLines() {
+        if (this.watched.page < this.acked.page) {
+            this.watched = this.acked;
+            this.partial = Buffer.alloc(0);
+        }
+        const { records } = (0, batch_1.readRecords)(this, this.watched);
+        for (const record of records) {
+            const next = {
+                page: record.page,
+                offset: record.offset + record.bytes.length
+            };
+            if (record.page !== this.watched.page)
+                this.partial = Buffer.alloc(0);
+            this.watched = next;
+            let bytes = Buffer.concat([this.partial, record.bytes]);
+            for (let newline = bytes.indexOf(10); newline >= 0; newline = bytes.indexOf(10)) {
+                const text = JOB_LINE.exec(bytes.subarray(0, newline).toString('utf8'))?.[1];
+                bytes = bytes.subarray(newline + 1);
+                if (text === undefined)
+                    continue;
+                if (text.startsWith('##[group]'))
+                    this.inGroup = true;
+                else if (text.startsWith('##[endgroup]'))
+                    this.inGroup = false;
+                else if (this.inGroup)
+                    continue;
+                else if (text === POST_JOB_LINE && !this.postJob) {
+                    this.postJob = true;
+                    this.wake();
+                }
+                else if (text === LAST_LINE && this.postJob)
+                    return true;
+            }
+            // A long unfinished line can't be one we look for; 'x' keeps its tail from matching.
+            this.partial = bytes.length > 4096 ? Buffer.from('x') : Buffer.from(bytes);
+        }
+        return false;
+    }
+    /** Follows the job until its last line appears or the runner's worker exits, then sends the rest with `final: true`. */
     async run() {
         const deadline = this.now() + exports.MAX_LIFETIME_MS;
         let over = false;
@@ -26113,8 +26169,10 @@ class Reader {
             while (!over && !this.stopped) {
                 const ended = this.options.isJobOver() || this.now() > deadline;
                 this.scan();
-                if (ended)
+                if (this.watchLines() || ended) {
                     over = true;
+                    this.wake();
+                }
                 else
                     await this.sleep(this.options.scanMs ?? exports.SCAN_MS);
             }
@@ -26122,13 +26180,26 @@ class Reader {
         while (!over && !this.stopped) {
             await this.flush(false);
             if (!over)
-                await this.sleep(this.options.sendMs ?? exports.SEND_MS);
+                await this.nap(this.options.sendMs ?? exports.SEND_MS);
         }
         await scanning;
         this.endSteps();
         await this.flush(true);
         this.closeAll();
         this.log(`done: ${this.bytes} bytes acknowledged`);
+    }
+    /** Ends the sender's current or next nap early. */
+    wake() {
+        this.woken = true;
+        this.wakeNap();
+    }
+    async nap(ms) {
+        if (!this.woken)
+            await Promise.race([
+                this.sleep(ms),
+                new Promise(resolve => (this.wakeNap = resolve))
+            ]);
+        this.woken = false;
     }
     stepList() {
         return [...this.steps.values()].map(file => file.step);
