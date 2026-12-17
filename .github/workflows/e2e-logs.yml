@@ -13,12 +13,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write # the logs action opens the stream with the runner's OIDC token
 
 jobs:
   stream:
     name: Stream this job's log to staging
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the logs action authenticates with the OIDC token
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -52,6 +54,9 @@ jobs:
   unreachable:
     name: Unreachable Gaffer leaves the job green
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write # the logs action authenticates with the OIDC token
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
