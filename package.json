@@ -26,7 +26,7 @@
     "format:write": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint . -c ./.github/linters/.eslintrc.yml",
-    "package": "ncc build src/index.ts -o dist --source-map --license licenses.txt",
+    "package": "ncc build src/index.ts -o dist --source-map --license licenses.txt && ncc build src/logs/index.ts -o dist/logs --source-map --license licenses.txt && ncc build src/logs/reader-index.ts -o dist/logs/reader --source-map --license licenses.txt",
     "package:watch": "pnpm run package -- --watch",
     "test": "jest",
     "all": "pnpm run format:write && pnpm run lint && pnpm run test && pnpm run coverage && pnpm run package",

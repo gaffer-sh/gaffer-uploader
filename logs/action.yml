@@ -1,0 +1,26 @@
+name: 'gaffer-uploader/logs'
+description:
+  "Stream this job's own runner log to Gaffer, live and through the end of the
+  job. Put it first in the job. Linux GitHub-hosted runners only; anywhere else
+  it prints one notice and does nothing. It never fails the job."
+author: 'gaffer.sh'
+
+branding:
+  icon: 'monitor'
+  color: 'blue'
+
+inputs:
+  gaffer_upload_token:
+    description:
+      "Upload token for your Gaffer project (gfr_ prefix). Optional when the
+      workflow grants `permissions: id-token: write`: the runner's OIDC token is
+      used instead."
+    required: false
+  api_url:
+    description: 'Gaffer URL (for preview/staging environments).'
+    required: false
+    default: 'https://app.gaffer.sh'
+
+runs:
+  using: node24
+  main: ../dist/logs/index.js

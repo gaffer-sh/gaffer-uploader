@@ -139,6 +139,50 @@ steps:
 | `test_run_id` | The upload session ID (`upl_...`) when the CLI emits one.                       |
 | `project_id`  | The project ID (`prj_...`) the upload landed in.                                |
 
+## Stream the job's log (`logs`)
+
+The `logs` sub-action sends the job's own runner log to Gaffer while the job
+runs, through to the last line of "Complete job". Put it first in the job, or
+right after `actions/checkout` when you call it as a local action:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # lets the action authenticate with the runner's OIDC token
+      contents: read
+    steps:
+      - uses: gaffer-sh/gaffer-uploader/logs@v2
+      - uses: actions/checkout@v6
+      - run: npm ci && npm test
+```
+
+It starts a small background reader that follows the runner's log files and
+sends them every 2 seconds, then returns. It prints one notice, for example
+`Gaffer log streaming is on: job log <id>, <n> bytes acknowledged so far`.
+
+| Input                 | Required | Description                                                                                                          |
+| --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `gaffer_upload_token` | No       | Project upload token (`gfr_...`). Optional under `permissions: id-token: write`, which uses the runner's OIDC token. |
+| `api_url`             | No       | Gaffer URL. Default: `https://app.gaffer.sh`.                                                                        |
+
+The step exports `GAFFER_CI_JOB_KEY` to the rest of the job. It identifies this
+job's log in Gaffer.
+
+It never fails your job. It prints one `Gaffer log streaming is off: <reason>`
+notice and does nothing when:
+
+- the runner is not a Linux GitHub-hosted runner (macOS, Windows, self-hosted);
+- the job runs in a container (`container:`), where the runner's log files are
+  not visible;
+- there are no credentials, for example a pull request from a fork with no token
+  and no `id-token: write`;
+- Gaffer cannot be reached or refuses to open the log (for example a full Free
+  plan).
+
+The log counts toward your project's storage and expires with its retention.
+
 ## Large file support
 
 Above 40 MiB, the CLI transparently routes each file through Gaffer's
@@ -236,7 +280,9 @@ pnpm run all       # full pre-PR pass: format + lint + test + coverage + bundle
 ```
 
 The committed `dist/index.js` is the runtime artifact GitHub Actions executes.
-CI (`check-dist.yml`) fails any PR whose `dist/` is out of sync with `src/`.
+The `logs` sub-action runs `dist/logs/index.js`, which spawns
+`dist/logs/reader/index.js`. CI (`check-dist.yml`) fails any PR whose `dist/` is
+out of sync with `src/`.
 
 ## Releasing
 
