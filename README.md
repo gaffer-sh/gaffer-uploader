@@ -22,8 +22,6 @@ extra configuration. Plan storage caps are the only practical ceiling.
   with:
     gaffer_upload_token: ${{ secrets.GAFFER_UPLOAD_TOKEN }}
     report_path: ./test-results
-    commit_sha: ${{ github.sha }}
-    branch: ${{ github.ref_name }}
     test_framework: playwright
     test_suite: e2e
 ```
@@ -34,7 +32,7 @@ extra configuration. Plan storage caps are the only practical ceiling.
 > exchange (`packages/cli/src/oidc.rs` in
 > [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer)). This Action
 > defaults to CLI
-> [`0.13.10`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.10),
+> [`0.13.11`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.11),
 > which has it (it first shipped in `0.7.0`), so this works out of the box. Pass
 > a `cli_version` input only if you need a different release.
 
@@ -61,8 +59,6 @@ jobs:
         if: always()
         with:
           report_path: ./test-results
-          commit_sha: ${{ github.sha }}
-          branch: ${{ github.ref_name }}
           # no gaffer_upload_token
 ```
 
@@ -79,8 +75,8 @@ fallback when no token is configured.
 | --------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gaffer_upload_token` | No       | Project upload token (`gfr_...`). Create one in **Project Settings > Upload Tokens**. Optional under `permissions: id-token: write` — see [Authenticate without a stored token](#authenticate-without-a-stored-token-oidc). |
 | `report_path`         | Yes      | File or directory containing reports to upload. Directories are walked recursively.                                                                                                                                         |
-| `commit_sha`          | No       | Commit recorded as a tag on the upload session. Default: from `${{ github.sha }}` if you pass it.                                                                                                                           |
-| `branch`              | No       | Branch recorded as a tag on the upload session.                                                                                                                                                                             |
+| `commit_sha`          | No       | Commit recorded as a tag on the upload session. Default: detected, see [Commit details](#commit-details).                                                                                                                   |
+| `branch`              | No       | Branch recorded as a tag on the upload session. Default: detected, see [Commit details](#commit-details).                                                                                                                   |
 | `test_framework`      | No       | Test framework label, e.g. `playwright`, `jest`, `pytest`.                                                                                                                                                                  |
 | `test_suite`          | No       | Test suite label, e.g. `unit`, `integration`, `e2e`.                                                                                                                                                                        |
 | `shard`               | No       | Shard label for this upload, e.g. `2/4` from a test matrix (1 to 32 characters). See [CI run details](#ci-run-details).                                                                                                     |
@@ -93,12 +89,20 @@ fallback when no token is configured.
 
 ### Commit details
 
-When you pass `commit_sha` and that commit is in the checkout, the upload also
-carries its author name, committer name, dates and message, so run cards can
-show the author. Email addresses are never sent. If the commit isn't in the
-checkout, the upload still succeeds without these details: passing
-`github.event.pull_request.head.sha` with the default shallow `actions/checkout`
-needs `fetch-depth: 0` or a `ref` set to that sha.
+From v2.7.0 you can leave `commit_sha` and `branch` out. The upload then records
+the pull request's head commit and branch on `pull_request` and
+`pull_request_target` runs, and the pushed commit and branch on `push`,
+`merge_group`, `schedule` and `workflow_dispatch` runs. On other events, such as
+`workflow_run`, pass both inputs: GitHub's own variables name the default branch
+there. On a pull request `github.sha` is the merge commit, and a status posted
+there does not show on the pull request, so leave the input out there.
+
+When the commit is in the checkout, the upload also carries its author name,
+committer name, dates and message, so run cards can show the author. Email
+addresses are never sent. If the commit isn't in the checkout, the upload still
+succeeds without these details: passing `github.event.pull_request.head.sha`
+with the default shallow `actions/checkout` needs `fetch-depth: 0` or a `ref`
+set to that sha.
 
 ### CI run details
 
