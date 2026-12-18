@@ -32,10 +32,13 @@ inputs:
     description: 'Custom API endpoint URL (for preview/staging environments).'
     required: false
   commit_sha:
-    description: 'Git commit SHA to associate with the test run report.'
+    description:
+      'Git commit SHA to associate with the test run report. Detected when
+      empty.'
     required: false
   branch:
-    description: 'Git branch to associate with the test run report.'
+    description:
+      'Git branch to associate with the test run report. Detected when empty.'
     required: false
   test_framework:
     description: 'Test framework to associate with the test run report.'
