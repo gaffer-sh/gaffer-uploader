@@ -34,11 +34,12 @@ const CLI_REPO = 'gaffer-sh/gaffer'
  * attempt and shard (GAFFER_SHARD); `cli-v0.13.0` adds the `gaffer-setup` header
  * that marks uploads from a workflow `gaffer init` wrote; `cli-v0.13.10` sends
  * the CI job key from GAFFER_CI_JOB_KEY, linking a test run to its job log;
- * `cli-v0.13.11` detects the commit and branch when the inputs are empty.
+ * `cli-v0.13.11` detects the commit and branch when the inputs are empty;
+ * `cli-v0.13.12` records no branch on a tag push, where 0.13.11 recorded the tag name.
  * Bump alongside any v2.x.x release that depends on a newer CLI feature;
  * pinning by default keeps the Action deterministic.
  */
-const DEFAULT_CLI_VERSION = '0.13.11'
+const DEFAULT_CLI_VERSION = '0.13.12'
 
 /** Conservative semver subset, matches `1.2.3` and `1.2.3-alpha.1`. */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/

@@ -32,7 +32,7 @@ extra configuration. Plan storage caps are the only practical ceiling.
 > exchange (`packages/cli/src/oidc.rs` in
 > [`gaffer-sh/gaffer`](https://github.com/gaffer-sh/gaffer)). This Action
 > defaults to CLI
-> [`0.13.11`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.11),
+> [`0.13.12`](https://github.com/gaffer-sh/gaffer/releases/tag/cli-v0.13.12),
 > which has it (it first shipped in `0.7.0`), so this works out of the box. Pass
 > a `cli_version` input only if you need a different release.
 
@@ -91,11 +91,13 @@ fallback when no token is configured.
 
 From v2.7.0 you can leave `commit_sha` and `branch` out. The upload then records
 the pull request's head commit and branch on `pull_request` and
-`pull_request_target` runs, and the pushed commit and branch on `push`,
-`merge_group`, `schedule` and `workflow_dispatch` runs. On other events, such as
-`workflow_run`, pass both inputs: GitHub's own variables name the default branch
-there. On a pull request `github.sha` is the merge commit, and a status posted
-there does not show on the pull request, so leave the input out there.
+`pull_request_target` runs, and the run's commit and ref name (`github.sha` and
+`github.ref_name`) on `push`, `merge_group`, `schedule` and `workflow_dispatch`
+runs. From v2.7.1 a tag push records the commit and no branch; v2.7.0 recorded
+the tag name as the branch. On other events, such as `workflow_run`, pass both
+inputs: GitHub's own variables name the default branch there. On a pull request
+`github.sha` is the merge commit, and a status posted there does not show on the
+pull request, so leave the input out there.
 
 When the commit is in the checkout, the upload also carries its author name,
 committer name, dates and message, so run cards can show the author. Email
