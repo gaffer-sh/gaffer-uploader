@@ -100,9 +100,10 @@ there does not show on the pull request, so leave the input out there.
 When the commit is in the checkout, the upload also carries its author name,
 committer name, dates and message, so run cards can show the author. Email
 addresses are never sent. If the commit isn't in the checkout, the upload still
-succeeds without these details: passing `github.event.pull_request.head.sha`
-with the default shallow `actions/checkout` needs `fetch-depth: 0` or a `ref`
-set to that sha.
+succeeds without these details. On a pull request the default shallow
+`actions/checkout` holds only the merge commit, not the head commit, so to get
+these details there set `fetch-depth: 0` on `actions/checkout`, or
+`ref: ${{ github.event.pull_request.head.sha }}`.
 
 ### CI run details
 
